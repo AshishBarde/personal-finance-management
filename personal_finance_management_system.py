@@ -639,85 +639,204 @@ if selected_page == "Expenses":
                     st.rerun()
 
 elif selected_page == "Net Worth":
-    st.title("📈 Net Worth Tracker")
-    st.caption("Monthly asset and liability tracking based on the sections in your uploaded Net Worth Tracker workbook.")
+    st.title("📈 Net Worth & Financial Health Dashboard")
+    st.caption("Track what you own, what you owe, and how your financial position changes over time.")
+
+    # A saved notification is retained across reruns so users do not miss confirmation.
+    if st.session_state.pop("networth_saved_message", None):
+        st.success(st.session_state.get("networth_saved_message_text", "Net-worth data saved successfully."), icon="✅")
+
     month_value = st.date_input(
-        "Select reporting month",
-        value=date.today().replace(day=1),
-        format="YYYY-MM-DD",
-        key="networth_month"
+        "Select reporting month", value=date.today().replace(day=1),
+        format="YYYY-MM-DD", key="networth_month"
     )
     month_key = month_value.strftime("%Y-%m")
     existing = get_networth_month(account["id"], month_key)
     st.info("Enter the value of each asset and outstanding liability as at the selected month. Leave items at ₹0 if not applicable.")
 
     with st.form(f"networth_form_{month_key}"):
-        asset_values = {}
-        liability_values = {}
-        st.markdown("## Assets — what you own")
+        asset_values, liability_values = {}, {}
+        st.markdown("## 🟢 Assets — What you own")
         for group, items in ASSET_GROUPS.items():
             st.markdown(f"### {group}")
             cols = st.columns(2)
             for idx, item in enumerate(items):
                 with cols[idx % 2]:
                     asset_values[item] = st.number_input(
-                        item, min_value=0.0,
-                        value=float(existing.get(("Asset", item), 0.0)),
-                        step=1000.0, format="%.2f",
-                        key=f"nw_asset_{month_key}_{item}"
+                        item, min_value=0.0, value=float(existing.get(("Asset", item), 0.0)),
+                        step=1000.0, format="%.2f", key=f"nw_asset_{month_key}_{item}"
                     )
-        st.markdown("## Liabilities — what you owe")
+        st.markdown("## 🔴 Liabilities — What you owe")
         for group, items in LIABILITY_GROUPS.items():
             st.markdown(f"### {group}")
             cols = st.columns(2)
             for idx, item in enumerate(items):
                 with cols[idx % 2]:
                     liability_values[item] = st.number_input(
-                        item, min_value=0.0,
-                        value=float(existing.get(("Liability", item), 0.0)),
-                        step=1000.0, format="%.2f",
-                        key=f"nw_liability_{month_key}_{item}"
+                        item, min_value=0.0, value=float(existing.get(("Liability", item), 0.0)),
+                        step=1000.0, format="%.2f", key=f"nw_liability_{month_key}_{item}"
                     )
-        save_networth = st.form_submit_button("Save monthly net worth", type="primary")
+        save_networth = st.form_submit_button("💾 Save monthly net worth", type="primary", use_container_width=True)
 
     if save_networth:
         values = [("Asset", item, amount) for item, amount in asset_values.items()]
         values += [("Liability", item, amount) for item, amount in liability_values.items()]
         save_networth_month(account["id"], month_key, values)
-        st.success(f"Net worth details saved for {month_key}.")
-        st.rerun()
+        st.session_state["networth_saved_message"] = True
+        st.session_state["networth_saved_message_text"] = f"Net-worth data for {month_key} has been saved successfully."
+        st.toast(f"✅ Net-worth data saved for {month_key}", icon="💾")
+        st.success(f"✅ Net-worth data for {month_key} saved successfully.")
 
+    # Current month summary
     current_values = get_networth_month(account["id"], month_key)
     total_assets = sum(v for (section, _), v in current_values.items() if section == "Asset")
     total_liabilities = sum(v for (section, _), v in current_values.items() if section == "Liability")
     net_worth = total_assets - total_liabilities
-    st.markdown("## Monthly Net Worth Summary")
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Total Assets", f"₹{total_assets:,.2f}")
-    c2.metric("Total Liabilities", f"₹{total_liabilities:,.2f}")
-    c3.metric("Net Worth", f"₹{net_worth:,.2f}")
+    st.markdown("## 📌 Selected Month Snapshot")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Assets", f"₹{total_assets:,.0f}")
+    c2.metric("Total Liabilities", f"₹{total_liabilities:,.0f}")
+    c3.metric("Net Worth", f"₹{net_worth:,.0f}")
+    c4.metric("Assets / Liabilities", f"{(total_assets / total_liabilities):.2f}x" if total_liabilities else "N/A")
 
     history = get_networth_history(account["id"])
-    if not history.empty:
-        history["amount"] = pd.to_numeric(history["amount"])
-        pivot = history.pivot_table(index="month", columns="section", values="amount",
-                                    aggfunc="sum", fill_value=0).reset_index()
-        if "Asset" not in pivot: pivot["Asset"] = 0.0
-        if "Liability" not in pivot: pivot["Liability"] = 0.0
+    if history.empty:
+        st.info("No net-worth history is available yet. Save your first monthly snapshot to unlock charts and trends.")
+    else:
+        history["amount"] = pd.to_numeric(history["amount"], errors="coerce").fillna(0)
+        pivot = history.pivot_table(index="month", columns="section", values="amount", aggfunc="sum", fill_value=0).reset_index()
+        for column in ["Asset", "Liability"]:
+            if column not in pivot.columns:
+                pivot[column] = 0.0
+        pivot["Month Date"] = pd.to_datetime(pivot["month"] + "-01", errors="coerce")
+        pivot = pivot.sort_values("Month Date").reset_index(drop=True)
         pivot["Net Worth"] = pivot["Asset"] - pivot["Liability"]
-        st.markdown("## Net Worth Growth")
-        fig, ax = plt.subplots(figsize=(10, 4))
-        sns.lineplot(data=pivot, x="month", y="Net Worth", marker="o", ax=ax)
-        ax.set_ylabel("Net Worth (₹)")
-        ax.set_xlabel("Month")
-        ax.tick_params(axis="x", rotation=45)
-        fig.tight_layout()
-        st.pyplot(fig, use_container_width=True)
-        plt.close(fig)
-        st.dataframe(pivot, use_container_width=True, hide_index=True)
-        st.download_button("Download net worth history CSV",
-                           pivot.to_csv(index=False).encode("utf-8-sig"),
-                           "net_worth_history.csv", "text/csv")
+        pivot["Liability Reduction"] = pivot["Liability"].shift(1) - pivot["Liability"]
+        pivot["Liability Reduction %"] = pivot["Liability Reduction"] / pivot["Liability"].shift(1).replace(0, np.nan) * 100
+        pivot["Asset Change"] = pivot["Asset"].diff()
+        pivot["Net Worth Change"] = pivot["Net Worth"].diff()
+
+        st.markdown("## 🔎 Interactive Visualization Filters")
+        min_date = pivot["Month Date"].min().date()
+        max_date = pivot["Month Date"].max().date()
+        f1, f2, f3 = st.columns([1, 1, 1])
+        with f1:
+            from_date = st.date_input("From date", value=min_date, min_value=min_date, max_value=max_date, key="nw_from_date")
+        with f2:
+            to_date = st.date_input("To date", value=max_date, min_value=min_date, max_value=max_date, key="nw_to_date")
+        with f3:
+            view_mode = st.selectbox("Chart grouping", ["Monthly", "Quarterly", "Yearly"], index=0, key="nw_view_mode")
+
+        if from_date > to_date:
+            st.error("From Date cannot be later than To Date. Please correct the date range.")
+            filtered = pivot.iloc[0:0].copy()
+        else:
+            filtered = pivot[pivot["Month Date"].dt.date.between(from_date, to_date)].copy()
+
+        if filtered.empty:
+            st.warning("No saved net-worth snapshots are available in this date range. Select a wider date range.")
+        else:
+            if view_mode == "Monthly":
+                chart_data = filtered.copy()
+                chart_data["Period"] = chart_data["Month Date"].dt.strftime("%b %Y")
+            elif view_mode == "Quarterly":
+                temp = filtered.copy()
+                temp["Period"] = temp["Month Date"].dt.to_period("Q").astype(str)
+                chart_data = temp.groupby("Period", as_index=False).agg({"Asset":"last", "Liability":"last", "Net Worth":"last", "Liability Reduction":"sum", "Asset Change":"sum"})
+            else:
+                temp = filtered.copy()
+                temp["Period"] = temp["Month Date"].dt.year.astype(str)
+                chart_data = temp.groupby("Period", as_index=False).agg({"Asset":"last", "Liability":"last", "Net Worth":"last", "Liability Reduction":"sum", "Asset Change":"sum"})
+
+            first, last = filtered.iloc[0], filtered.iloc[-1]
+            liability_change = float(first["Liability"] - last["Liability"]) if len(filtered) > 1 else 0.0
+            asset_change = float(last["Asset"] - first["Asset"]) if len(filtered) > 1 else 0.0
+            debt_pct = (liability_change / first["Liability"] * 100) if first["Liability"] else 0.0
+            growth_pct = (asset_change / first["Asset"] * 100) if first["Asset"] else 0.0
+            st.markdown("## 📊 Financial Progress for Selected Period")
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Asset value change", f"₹{asset_change:,.0f}", f"{growth_pct:+.1f}%")
+            k2.metric("Liability reduction", f"₹{liability_change:,.0f}", f"{debt_pct:+.1f}%")
+            k3.metric("Opening net worth", f"₹{float(first['Net Worth']):,.0f}")
+            k4.metric("Latest net worth", f"₹{float(last['Net Worth']):,.0f}", f"₹{float(last['Net Worth']-first['Net Worth']):+,.0f}")
+
+            # Coloured grouped bar chart: values are snapshots at each selected period.
+            st.markdown("### 1. Assets vs Liabilities — Bar Chart")
+            fig, ax = plt.subplots(figsize=(12, 4.5))
+            x = np.arange(len(chart_data)); width = 0.36
+            ax.bar(x - width/2, chart_data["Asset"], width, label="Assets", color="#16A34A")
+            ax.bar(x + width/2, chart_data["Liability"], width, label="Liabilities", color="#DC2626")
+            ax.set_xticks(x); ax.set_xticklabels(chart_data["Period"], rotation=35, ha="right")
+            ax.set_ylabel("Value (₹)"); ax.set_title("Asset and liability comparison")
+            ax.legend(); ax.grid(axis="y", alpha=.2); fig.tight_layout()
+            st.pyplot(fig, use_container_width=True); plt.close(fig)
+
+            # Line chart for net worth, assets and liabilities.
+            st.markdown("### 2. Net Worth & Wealth Trend — Line Chart")
+            fig, ax = plt.subplots(figsize=(12, 4.5))
+            ax.plot(chart_data["Period"], chart_data["Asset"], marker="o", linewidth=2.3, label="Assets", color="#16A34A")
+            ax.plot(chart_data["Period"], chart_data["Liability"], marker="o", linewidth=2.3, label="Liabilities", color="#DC2626")
+            ax.plot(chart_data["Period"], chart_data["Net Worth"], marker="o", linewidth=2.5, label="Net Worth", color="#2563EB")
+            ax.set_ylabel("Value (₹)"); ax.set_xlabel("Period"); ax.legend(); ax.grid(alpha=.2)
+            ax.tick_params(axis="x", rotation=35); fig.tight_layout()
+            st.pyplot(fig, use_container_width=True); plt.close(fig)
+
+            # Liability reduction chart uses actual sequential saved snapshots.
+            st.markdown("### 3. Liability Reduction — Month-on-Month")
+            reduction_data = filtered.dropna(subset=["Liability Reduction"]).copy()
+            if reduction_data.empty:
+                st.info("Save at least two different monthly snapshots to calculate liability reduction.")
+            else:
+                reduction_data["Period"] = reduction_data["Month Date"].dt.strftime("%b %Y")
+                colors = ["#16A34A" if v >= 0 else "#DC2626" for v in reduction_data["Liability Reduction"]]
+                fig, ax = plt.subplots(figsize=(12, 3.8))
+                ax.bar(reduction_data["Period"], reduction_data["Liability Reduction"], color=colors)
+                ax.axhline(0, color="#475569", linewidth=1)
+                ax.set_ylabel("Reduction (₹)"); ax.set_title("Green = debt reduced | Red = debt increased")
+                ax.tick_params(axis="x", rotation=35); ax.grid(axis="y", alpha=.2); fig.tight_layout()
+                st.pyplot(fig, use_container_width=True); plt.close(fig)
+
+            # Latest snapshot composition pies use the selected end month values.
+            st.markdown("### 4. Asset & Liability Composition — Pie Charts")
+            latest_month = filtered.iloc[-1]["month"]
+            composition = get_networth_month(account["id"], latest_month)
+            asset_parts = [(name, value) for (section, name), value in composition.items() if section == "Asset" and value > 0]
+            liability_parts = [(name, value) for (section, name), value in composition.items() if section == "Liability" and value > 0]
+            p1, p2 = st.columns(2)
+            with p1:
+                st.caption(f"Asset allocation — {latest_month}")
+                if asset_parts:
+                    fig, ax = plt.subplots(figsize=(6, 4.5))
+                    labels, vals = zip(*asset_parts)
+                    ax.pie(vals, labels=labels, autopct="%1.1f%%", startangle=90, pctdistance=.75)
+                    ax.axis("equal"); fig.tight_layout(); st.pyplot(fig, use_container_width=True); plt.close(fig)
+                else: st.info("No positive asset values in this snapshot.")
+            with p2:
+                st.caption(f"Liability breakdown — {latest_month}")
+                if liability_parts:
+                    fig, ax = plt.subplots(figsize=(6, 4.5))
+                    labels, vals = zip(*liability_parts)
+                    ax.pie(vals, labels=labels, autopct="%1.1f%%", startangle=90, pctdistance=.75)
+                    ax.axis("equal"); fig.tight_layout(); st.pyplot(fig, use_container_width=True); plt.close(fig)
+                else: st.info("No positive liability values in this snapshot.")
+
+            st.markdown("### 5. Detailed Period Data")
+            detail = filtered[["month", "Asset", "Liability", "Net Worth", "Liability Reduction", "Liability Reduction %"]].copy()
+            detail = detail.rename(columns={"month":"Month", "Asset":"Assets (₹)", "Liability":"Liabilities (₹)", "Net Worth":"Net Worth (₹)", "Liability Reduction":"Debt Reduced (₹)", "Liability Reduction %":"Debt Reduction (%)"})
+            st.dataframe(detail, use_container_width=True, hide_index=True)
+
+            # Annual summary remains available regardless of the selected chart grouping.
+            annual_rows = []
+            for year, year_data in pivot.groupby(pivot["Month Date"].dt.year, sort=True):
+                year_data = year_data.sort_values("Month Date")
+                opening, closing = year_data.iloc[0], year_data.iloc[-1]
+                reduction = float(opening["Liability"] - closing["Liability"])
+                annual_rows.append({"Year": int(year), "First Snapshot": opening["month"], "Last Snapshot": closing["month"], "Opening Assets (₹)": float(opening["Asset"]), "Closing Assets (₹)": float(closing["Asset"]), "Opening Liabilities (₹)": float(opening["Liability"]), "Closing Liabilities (₹)": float(closing["Liability"]), "Liability Reduction (₹)": reduction, "Liability Reduction (%)": reduction / float(opening["Liability"]) * 100 if opening["Liability"] else np.nan, "Closing Net Worth (₹)": float(closing["Net Worth"])})
+            annual = pd.DataFrame(annual_rows)
+            st.markdown("### 6. Yearly Financial Summary")
+            st.dataframe(annual, use_container_width=True, hide_index=True)
+            st.download_button("⬇️ Download filtered net-worth CSV", filtered.drop(columns=["Month Date"]).to_csv(index=False).encode("utf-8-sig"), "net_worth_filtered.csv", "text/csv")
+            st.download_button("⬇️ Download yearly summary CSV", annual.to_csv(index=False).encode("utf-8-sig"), "yearly_net_worth_summary.csv", "text/csv")
 
 else:
     chat_id = int(selected_page.split(":", 1)[1])
