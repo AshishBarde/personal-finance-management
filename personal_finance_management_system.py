@@ -89,8 +89,11 @@ st.set_page_config(page_title=APP_NAME, page_icon="💰", layout="wide")
 sns.set_theme(style="whitegrid")
 st.markdown("""
 <style>
-.block-container{max-width:1150px;padding-top:1rem;padding-bottom:2rem}
-div[data-testid="stMetric"]{padding:12px;border-radius:12px;background:rgba(120,120,120,.07)}
+.block-container{max-width:1450px;padding-top:1.2rem;padding-bottom:2.5rem}
+div[data-testid="stMetric"]{padding:16px 18px;border-radius:16px;background:linear-gradient(145deg,rgba(37,99,235,.09),rgba(14,165,233,.04));border:1px solid rgba(100,116,139,.18);box-shadow:0 5px 18px rgba(15,23,42,.05)}
+.stTabs [data-baseweb="tab-list"]{gap:10px}
+.stTabs [data-baseweb="tab"]{border-radius:10px;padding:10px 16px}
+[data-testid="stPlotlyChart"]{border:1px solid rgba(100,116,139,.14);border-radius:14px;padding:6px;background:rgba(255,255,255,.55)}
 div.stButton>button,div.stDownloadButton>button{width:100%;border-radius:10px}
 @media(max-width:640px){.block-container{padding-left:.75rem;padding-right:.75rem}h1{font-size:1.6rem!important}}
 </style>
@@ -135,21 +138,6 @@ def init_db():
             amount REAL NOT NULL CHECK(amount >= 0),
             updated_at TEXT NOT NULL,
             PRIMARY KEY(user_id, month, section, item_name),
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS chats(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)""")
-        c.execute("""CREATE TABLE IF NOT EXISTS chat_messages(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            chat_id INTEGER NOT NULL,
-            user_id INTEGER NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('user','assistant')),
-            message TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE,
             FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)""")
 
 
@@ -284,43 +272,6 @@ def get_networth_history(uid):
             WHERE user_id=? ORDER BY month ASC""", (uid,)).fetchall()
     return pd.DataFrame([dict(r) for r in rows])
 
-
-def create_chat(uid, title="New Chat"):
-    with connect() as c:
-        cur = c.execute("INSERT INTO chats(user_id,title,created_at) VALUES(?,?,?)",
-                        (uid, title, datetime.now().isoformat(timespec="seconds")))
-        return cur.lastrowid
-
-
-def get_chats(uid):
-    with connect() as c:
-        rows = c.execute("SELECT id,title FROM chats WHERE user_id=? ORDER BY id DESC",
-                         (uid,)).fetchall()
-    return [dict(r) for r in rows]
-
-
-def get_chat_messages(uid, chat_id):
-    with connect() as c:
-        rows = c.execute("""SELECT m.role,m.message FROM chat_messages m
-            JOIN chats ch ON ch.id=m.chat_id
-            WHERE ch.user_id=? AND m.chat_id=? ORDER BY m.id""",
-            (uid, chat_id)).fetchall()
-    return [dict(r) for r in rows]
-
-
-def add_chat_message(uid, chat_id, role, message):
-    with connect() as c:
-        c.execute("""INSERT INTO chat_messages(chat_id,user_id,role,message,created_at)
-            SELECT ?,?,?,?,? WHERE EXISTS(
-                SELECT 1 FROM chats WHERE id=? AND user_id=?)""",
-            (chat_id, uid, role, message, datetime.now().isoformat(timespec="seconds"),
-             chat_id, uid))
-
-
-def rename_chat(chat_id, uid, title):
-    with connect() as c:
-        c.execute("UPDATE chats SET title=? WHERE id=? AND user_id=?",
-                  (title[:60], chat_id, uid))
 
 
 
@@ -649,35 +600,16 @@ if st.session_state.expense_flash:
 
 st.sidebar.title("💰 Personal Finance")
 st.sidebar.caption(f"{account['name']}\n{account['email']}")
-if st.sidebar.button("＋ New Chat", use_container_width=True):
-    new_id = create_chat(account["id"])
-    st.session_state.active_chat_id = new_id
-    st.session_state.selected_page = f"chat:{new_id}"
-    st.session_state.sidebar_navigation = f"💬 New Chat · #{new_id}"
-    st.rerun()
-
-chats = get_chats(account["id"])
-menu_options = ["Expenses", "Net Worth"] + [
-    f"💬 {c['title']} · #{c['id']}" for c in chats
-]
-menu_keys = ["Expenses", "Net Worth"] + [f"chat:{c['id']}" for c in chats]
-
+st.sidebar.markdown("Manage your spending and monthly financial position.")
+menu_options = ["Expenses", "Net Worth"]
 current_key = st.session_state.get("selected_page", "Expenses")
-if current_key not in menu_keys:
+if current_key not in menu_options:
     current_key = "Expenses"
-try:
-    default_index = menu_keys.index(current_key)
-except ValueError:
-    default_index = 0
-
-selected_label = st.sidebar.radio(
-    "Workspace",
-    menu_options,
-    index=default_index,
+selected_page = st.sidebar.radio(
+    "Workspace", menu_options,
+    index=menu_options.index(current_key),
     key="sidebar_navigation"
 )
-selected_index = menu_options.index(selected_label)
-selected_page = menu_keys[selected_index]
 st.session_state.selected_page = selected_page
 
 st.sidebar.divider()
@@ -750,132 +682,186 @@ if selected_page == "Expenses":
     records = get_expenses(account["id"])
 
     with dashboard_tab:
+        try:
+            import plotly.express as px
+            import plotly.graph_objects as go
+        except ImportError:
+            st.error("Interactive charts require Plotly. Add plotly to requirements.txt.")
+            st.stop()
+
         st.subheader("Expense dashboard")
+        st.caption("Choose a reporting period. Every KPI in this dashboard follows the selected dates.")
         if records.empty:
             st.info("No expenses yet. Add your first transaction.")
         else:
             first_day, last_day = records["Date"].min().date(), records["Date"].max().date()
-            df = records.copy()
+            filter_cols = st.columns([1, 1, 2])
+            dashboard_from = filter_cols[0].date_input(
+                "Dashboard — From date", value=first_day, min_value=first_day,
+                max_value=last_day, format="YYYY-MM-DD", key="dashboard_from_date"
+            )
+            dashboard_to = filter_cols[1].date_input(
+                "Dashboard — To date", value=last_day, min_value=first_day,
+                max_value=last_day, format="YYYY-MM-DD", key="dashboard_to_date"
+            )
+            if dashboard_from > dashboard_to:
+                st.warning("From date must be earlier than or equal to To date.")
+                st.stop()
 
-            # Overall summary uses all expense records.
-            total = df["Amount"].sum()
-            needs = df.loc[df["Type"] == "Need", "Amount"].sum()
-            wants = df.loc[df["Type"] == "Want", "Amount"].sum()
-            avg = total / max(df["Day"].nunique(), 1)
-
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Total expenses", f"₹{total:,.2f}")
-            m2.metric("Needs", f"₹{needs:,.2f}")
-            m3.metric("Wants", f"₹{wants:,.2f}")
-            m4.metric("Average / active day", f"₹{avg:,.2f}")
-
-            def chart_date_filter(section_title, key_prefix):
-                st.markdown(f"### {section_title}")
-                range_cols = st.columns(2)
-                selected_from = range_cols[0].date_input(
-                    "From date", value=first_day, min_value=first_day,
-                    max_value=last_day, format="YYYY-MM-DD",
-                    key=f"{key_prefix}_from"
-                )
-                selected_to = range_cols[1].date_input(
-                    "To date", value=last_day, min_value=first_day,
-                    max_value=last_day, format="YYYY-MM-DD",
-                    key=f"{key_prefix}_to"
-                )
-                if selected_from > selected_to:
-                    st.warning("From date must be earlier than or equal to To date.")
-                    return df.iloc[0:0].copy()
-                return df[df["Date"].dt.date.between(selected_from, selected_to)].copy()
-
-            def show_labeled_bar_chart(data, x_col, title):
-                if data.empty:
-                    st.info(f"No expenses found for the selected {title.lower()} date range.")
-                    return
-                fig, ax = plt.subplots(figsize=(11, 4))
-                bars = ax.bar(data[x_col].astype(str), data["Amount"])
-                ax.set_title(title)
-                ax.set_ylabel("Amount (₹)")
-                ax.set_xlabel("Period")
-                ax.tick_params(axis="x", rotation=45)
-                ax.bar_label(
-                    bars,
-                    labels=[f"₹{value:,.0f}" for value in data["Amount"]],
-                    padding=3,
-                    fontsize=8
-                )
-                max_amount = float(data["Amount"].max())
-                ax.set_ylim(0, max_amount * 1.18 if max_amount > 0 else 1)
-                fig.tight_layout()
-                st.pyplot(fig, use_container_width=True)
-                plt.close(fig)
-                st.dataframe(data, use_container_width=True, hide_index=True)
-
-            # Weekly expenses: independent date range.
-            weekly_df = chart_date_filter("Weekly Expenses", "weekly_expense_range")
-            if not weekly_df.empty:
-                weekly = (
-                    weekly_df.groupby("Week Start", as_index=False)["Amount"]
-                    .sum().sort_values("Week Start")
-                )
-                weekly["Week Start"] = pd.to_datetime(weekly["Week Start"]).dt.strftime("%d-%b-%Y")
+            df = records[records["Date"].dt.date.between(dashboard_from, dashboard_to)].copy()
+            st.caption(f"Showing expenses from **{dashboard_from:%d %b %Y}** to **{dashboard_to:%d %b %Y}**")
+            if df.empty:
+                st.info("No expenses found in the selected dashboard date range. Choose another range or add expenses.")
             else:
-                weekly = pd.DataFrame(columns=["Week Start", "Amount"])
-            show_labeled_bar_chart(weekly, "Week Start", "Weekly Expenses")
+                total = float(df["Amount"].sum())
+                needs = float(df.loc[df["Type"] == "Need", "Amount"].sum())
+                wants = float(df.loc[df["Type"] == "Want", "Amount"].sum())
+                active_days = max(df["Day"].nunique(), 1)
+                avg = total / active_days
+                need_pct = (needs / total * 100) if total else 0
+                want_pct = (wants / total * 100) if total else 0
 
-            # Monthly expenses: independent date range.
-            monthly_df = chart_date_filter("Monthly Expenses", "monthly_expense_range")
-            if not monthly_df.empty:
-                monthly = (
-                    monthly_df.assign(Period=monthly_df["Date"].dt.to_period("M"))
-                    .groupby("Period", as_index=False)["Amount"].sum()
-                    .sort_values("Period")
-                )
-                monthly["Month"] = monthly["Period"].dt.strftime("%b-%Y")
-                monthly = monthly[["Month", "Amount"]]
-            else:
-                monthly = pd.DataFrame(columns=["Month", "Amount"])
-            show_labeled_bar_chart(monthly, "Month", "Monthly Expenses")
+                st.markdown("#### Period snapshot")
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Total expenses", f"₹{total:,.2f}", help="Total spending in the selected dashboard period")
+                m2.metric("Needs", f"₹{needs:,.2f}", f"{need_pct:.1f}% of total")
+                m3.metric("Wants", f"₹{wants:,.2f}", f"{want_pct:.1f}% of total")
+                m4.metric("Average / active day", f"₹{avg:,.2f}")
 
-            # Yearly expenses: independent date range.
-            yearly_df = chart_date_filter("Yearly Expenses", "yearly_expense_range")
-            if not yearly_df.empty:
-                yearly = (
-                    yearly_df.assign(Year=yearly_df["Date"].dt.year)
-                    .groupby("Year", as_index=False)["Amount"].sum()
-                    .sort_values("Year")
-                )
-                yearly["Year"] = yearly["Year"].astype(str)
-            else:
-                yearly = pd.DataFrame(columns=["Year", "Amount"])
-            show_labeled_bar_chart(yearly, "Year", "Yearly Expenses")
+                st.divider()
 
-            st.markdown("### Need vs Want")
-            summary = df.groupby("Type", as_index=False)["Amount"].sum()
-            col1, col2 = st.columns(2)
-            with col1:
-                fig, ax = plt.subplots(figsize=(6, 4))
-                sns.barplot(data=summary, x="Type", y="Amount", ax=ax)
-                ax.set_ylabel("Amount (₹)")
-                st.pyplot(fig, use_container_width=True)
-                plt.close(fig)
-            with col2:
-                fig, ax = plt.subplots(figsize=(6, 4))
-                ax.pie(summary["Amount"], labels=summary["Type"], autopct="%1.1f%%")
-                ax.axis("equal")
-                st.pyplot(fig, use_container_width=True)
-                plt.close(fig)
+                def chart_date_filter(section_title, key_prefix):
+                    st.markdown(f"#### {section_title}")
+                    range_cols = st.columns(2)
+                    selected_from = range_cols[0].date_input(
+                        "From date", value=dashboard_from,
+                        min_value=first_day, max_value=last_day,
+                        format="YYYY-MM-DD", key=f"{key_prefix}_from"
+                    )
+                    selected_to = range_cols[1].date_input(
+                        "To date", value=dashboard_to,
+                        min_value=first_day, max_value=last_day,
+                        format="YYYY-MM-DD", key=f"{key_prefix}_to"
+                    )
+                    if selected_from > selected_to:
+                        st.warning("From date must be earlier than or equal to To date.")
+                        return df.iloc[0:0].copy()
+                    return records[records["Date"].dt.date.between(selected_from, selected_to)].copy()
 
-            by_item = df.groupby(["Item", "Type"], as_index=False)["Amount"].sum()
-            by_item = by_item.sort_values("Amount", ascending=False).head(15)
-            fig, ax = plt.subplots(figsize=(10, max(4, len(by_item) * .35)))
-            sns.barplot(data=by_item, y="Item", x="Amount", hue="Type", ax=ax)
-            fig.tight_layout()
-            st.pyplot(fig, use_container_width=True)
-            plt.close(fig)
-            csv_data = df[["Date", "Item", "Type", "Amount", "Note"]].to_csv(
-                index=False, date_format="%Y-%m-%d").encode("utf-8-sig")
-            st.download_button("Download expenses CSV", csv_data,
-                               "my_expenses.csv", "text/csv")
+                def show_period_chart(data, period_col, title):
+                    if data.empty:
+                        st.info(f"No data available for {title.lower()} in this date range.")
+                        return
+                    data = data.sort_values(period_col, ascending=True).copy()
+                    fig = px.bar(
+                        data, x=period_col, y="Amount", text="Amount",
+                        title=title, template="plotly_white",
+                        hover_data={"Amount": ":,.2f", period_col: True}
+                    )
+                    fig.update_traces(texttemplate="₹%{y:,.0f}", textposition="outside",
+                                      marker_line_width=0, cliponaxis=False)
+                    fig.update_layout(
+                        height=390, margin=dict(l=20, r=25, t=65, b=45),
+                        yaxis_title="Expense amount (₹)", xaxis_title="Period",
+                        hovermode="x unified", showlegend=False,
+                        transition_duration=500
+                    )
+                    fig.update_yaxes(rangemode="tozero", tickprefix="₹", separatethousands=True)
+                    st.plotly_chart(fig, use_container_width=True)
+                    display = data.copy()
+                    display["Amount"] = display["Amount"].map(lambda v: f"₹{v:,.2f}")
+                    st.dataframe(display, use_container_width=True, hide_index=True)
+
+                # Each period chart has its own date filter; periods always run oldest to newest.
+                weekly_df = chart_date_filter("Weekly expenses", "weekly_expense_range")
+                if not weekly_df.empty:
+                    weekly = (weekly_df.groupby("Week Start", as_index=False)["Amount"]
+                              .sum().sort_values("Week Start", ascending=True))
+                    weekly["Period"] = pd.to_datetime(weekly["Week Start"]).dt.strftime("%d %b %Y")
+                    weekly = weekly[["Period", "Amount"]]
+                else:
+                    weekly = pd.DataFrame(columns=["Period", "Amount"])
+                show_period_chart(weekly, "Period", "Weekly expenses — chronological")
+
+                monthly_df = chart_date_filter("Monthly expenses", "monthly_expense_range")
+                if not monthly_df.empty:
+                    monthly = (monthly_df.assign(_period=monthly_df["Date"].dt.to_period("M"))
+                               .groupby("_period", as_index=False)["Amount"].sum()
+                               .sort_values("_period", ascending=True))
+                    monthly["Period"] = monthly["_period"].dt.strftime("%b %Y")
+                    monthly = monthly[["Period", "Amount"]]
+                else:
+                    monthly = pd.DataFrame(columns=["Period", "Amount"])
+                show_period_chart(monthly, "Period", "Monthly expenses — chronological")
+
+                yearly_df = chart_date_filter("Yearly expenses", "yearly_expense_range")
+                if not yearly_df.empty:
+                    yearly = (yearly_df.assign(Period=yearly_df["Date"].dt.year)
+                              .groupby("Period", as_index=False)["Amount"].sum()
+                              .sort_values("Period", ascending=True))
+                    yearly["Period"] = yearly["Period"].astype(str)
+                else:
+                    yearly = pd.DataFrame(columns=["Period", "Amount"])
+                show_period_chart(yearly, "Period", "Yearly expenses — chronological")
+
+                # Need vs Want has its own independent date range.
+                need_want_df = chart_date_filter("Need vs Want — select its date range", "need_want_range")
+                st.markdown("#### Need vs Want breakdown")
+                if need_want_df.empty:
+                    st.info("No Need/Want transactions in the selected range.")
+                else:
+                    nw = (need_want_df.groupby("Type", as_index=False)["Amount"].sum())
+                    nw_total = float(nw["Amount"].sum())
+                    nw["Share"] = nw["Amount"].apply(lambda v: (v / nw_total * 100) if nw_total else 0)
+                    left, right = st.columns([1, 1])
+                    with left:
+                        fig = px.pie(nw, names="Type", values="Amount", hole=0.58,
+                                     title="Spending mix", template="plotly_white",
+                                     color="Type", color_discrete_map={"Need": "#2563eb", "Want": "#f59e0b"})
+                        fig.update_traces(textposition="inside", textinfo="percent+label",
+                                          hovertemplate="%{label}<br>₹%{value:,.2f}<br>%{percent}<extra></extra>")
+                        fig.update_layout(height=360, margin=dict(l=10, r=10, t=55, b=15),
+                                          showlegend=True, legend_title_text="Category")
+                        st.plotly_chart(fig, use_container_width=True)
+                    with right:
+                        fig = px.bar(nw.sort_values("Amount", ascending=True), x="Amount", y="Type",
+                                     orientation="h", text="Amount", title="Need vs Want — amount",
+                                     template="plotly_white", color="Type",
+                                     color_discrete_map={"Need": "#2563eb", "Want": "#f59e0b"})
+                        fig.update_traces(texttemplate="₹%{x:,.0f}", textposition="outside", cliponaxis=False)
+                        fig.update_layout(height=360, margin=dict(l=15, r=35, t=55, b=20),
+                                          xaxis_title="Amount (₹)", yaxis_title="")
+                        fig.update_xaxes(tickprefix="₹", separatethousands=True, rangemode="tozero")
+                        st.plotly_chart(fig, use_container_width=True)
+                    st.dataframe(nw.assign(Amount=nw["Amount"].map(lambda v: f"₹{v:,.2f}"),
+                                           Share=nw["Share"].map(lambda v: f"{v:.1f}%")),
+                                 use_container_width=True, hide_index=True)
+
+                # Horizontal category/item chart has a separate date filter.
+                item_df = chart_date_filter("Expense by item — select its date range", "item_bar_range")
+                st.markdown("#### Top expense items")
+                if item_df.empty:
+                    st.info("No item-level expenses found in the selected range.")
+                else:
+                    by_item = (item_df.groupby("Item", as_index=False)["Amount"].sum()
+                               .sort_values("Amount", ascending=False).head(20)
+                               .sort_values("Amount", ascending=True))
+                    fig = px.bar(by_item, x="Amount", y="Item", orientation="h", text="Amount",
+                                 title="Top 20 expense items", template="plotly_white",
+                                 color="Amount", color_continuous_scale="Blues")
+                    fig.update_traces(texttemplate="₹%{x:,.0f}", textposition="outside", cliponaxis=False)
+                    fig.update_layout(height=max(420, len(by_item) * 30),
+                                      margin=dict(l=20, r=45, t=60, b=25),
+                                      xaxis_title="Expense amount (₹)", yaxis_title="",
+                                      coloraxis_showscale=False)
+                    fig.update_xaxes(tickprefix="₹", separatethousands=True, rangemode="tozero")
+                    st.plotly_chart(fig, use_container_width=True)
+
+                # Export is aligned to the main dashboard date selection.
+                csv_data = df[["Date", "Item", "Type", "Amount", "Note"]].to_csv(
+                    index=False, date_format="%Y-%m-%d").encode("utf-8-sig")
+                st.download_button("⬇ Download selected-period expenses CSV", csv_data,
+                                   "my_expenses_selected_period.csv", "text/csv")
 
     with import_tab:
         st.subheader("Import historical expenses from Excel")
@@ -1171,62 +1157,6 @@ elif selected_page == "Net Worth":
             )
     else:
         st.info("No net-worth history found yet. Save your first month-end snapshot to unlock monthly trends and yearly comparisons.")
-
-else:
-    chat_id = int(selected_page.split(":", 1)[1])
-    chat = next((c for c in chats if c["id"] == chat_id), None)
-    if chat is None:
-        st.error("This chat could not be found.")
-    else:
-        st.title(f"💬 {chat['title']}")
-        st.caption("Your private finance workspace. Chat history is saved in your local database.")
-        for msg in get_chat_messages(account["id"], chat_id):
-            with st.chat_message(msg["role"]):
-                st.markdown(msg["message"])
-
-        prompt = st.chat_input("Ask about your expenses or net worth...")
-        if prompt:
-            add_chat_message(account["id"], chat_id, "user", prompt)
-            lower_prompt = prompt.lower()
-            expenses = get_expenses(account["id"])
-            nw_hist = get_networth_history(account["id"])
-            if any(word in lower_prompt for word in ["expense", "spend", "spent", "need", "want"]):
-                if expenses.empty:
-                    answer = "You have not recorded any expenses yet. Open Expenses → Add Daily Expense to get started."
-                else:
-                    total = expenses["Amount"].sum()
-                    need_total = expenses.loc[expenses["Type"] == "Need", "Amount"].sum()
-                    want_total = expenses.loc[expenses["Type"] == "Want", "Amount"].sum()
-                    answer = (
-                        f"Based on your saved expense entries, your recorded total is **₹{total:,.2f}**. "
-                        f"Needs: **₹{need_total:,.2f}**; Wants: **₹{want_total:,.2f}**. "
-                        "You can view daily, weekly and monthly charts in the Expenses dashboard."
-                    )
-            elif any(word in lower_prompt for word in ["net worth", "asset", "liabilit"]):
-                if nw_hist.empty:
-                    answer = "No monthly net-worth snapshot is saved yet. Open Net Worth and enter your assets and liabilities for a month."
-                else:
-                    latest_month = nw_hist["month"].max()
-                    snap = nw_hist[nw_hist["month"] == latest_month]
-                    assets = snap.loc[snap["section"] == "Asset", "amount"].sum()
-                    liabilities = snap.loc[snap["section"] == "Liability", "amount"].sum()
-                    answer = (
-                        f"Your latest saved snapshot is **{latest_month}**. "
-                        f"Assets: **₹{assets:,.2f}**; liabilities: **₹{liabilities:,.2f}**; "
-                        f"net worth: **₹{assets-liabilities:,.2f}**."
-                    )
-            else:
-                answer = (
-                    "I can summarize information already recorded in this app. Try asking "
-                    "about your total expenses, Needs vs Wants, assets, liabilities or latest net worth. "
-                    "This chat currently uses built-in summaries; it is not connected to an external AI model."
-                )
-            add_chat_message(account["id"], chat_id, "assistant", answer)
-            if len(get_chat_messages(account["id"], chat_id)) == 2:
-                title = prompt.strip().replace("\n", " ")[:35] or "New Chat"
-                rename_chat(chat_id, account["id"], title)
-                st.session_state.sidebar_navigation = f"💬 {title} · #{chat_id}"
-            st.rerun()
 
 st.caption(
     "Data is stored in a local SQLite database on the server running this app. "
